@@ -1,3 +1,12 @@
+# STO AI Remediation Daily
+#
+# Use when: you want a fixed list of Harness Code repositories scanned and fixed on a schedule.
+# How: Repo List outputs the REPOS list. Scan and Fix is a chained pipeline stage that runs
+# STO_AI_Remediation once per repository, two at a time. Each repository is its own child
+# execution because a CI stage clones one repository per run.
+# Needs: STO_AI_Remediation imported first, and PIPE_ENABLE_STRATEGY_FOR_CHAINED_PIPELINES.
+# Docs: https://developer.harness.io/harness-ai/use-harness-ai/core-capabilities/in-your-pipelines/worker-agent/harness-managed-agents#auto-remediation
+#
 pipeline:
   name: STO AI Remediation Daily
   identifier: STO_AI_Remediation_Daily

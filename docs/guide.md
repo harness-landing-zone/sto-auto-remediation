@@ -5,6 +5,7 @@
 This guide covers the two pipelines that build on the main setup in the [README](../README.md#setup-walkthrough):
 
 - [Remediate an existing STO scan (From Scan)](#remediate-an-existing-sto-scan-from-scan)
+- [Remediate scans across several connectors (Dynamic)](#remediate-scans-across-several-connectors-dynamic)
 - [Scan a list of repositories on a schedule (Daily)](#scan-a-list-of-repositories-on-a-schedule-daily)
 
 Every pipeline runs the Auto-Remediation agent and opens draft pull requests on each run. Both triggers ship disabled. Replace every placeholder, keep Harness expressions (anything starting with `<+`) unchanged, and run each pipeline once by hand on a test repository before enabling its trigger.
@@ -15,7 +16,7 @@ Supported repositories are Harness Code and GitHub. Bitbucket is not currently s
 
 [`pipelines/from-scan.yaml`](../pipelines/from-scan.yaml) · `STO_AI_Remediation_From_Scan` · [On STO Scan Success trigger](../triggers/on-sto-scan-success.yaml)
 
-Use From Scan when repositories are already onboarded to STO and scanned there, and you want to turn the findings of a scan into pull requests. Run it by hand for a chosen scan, or start it automatically after each scan with the On STO Scan Success trigger.
+Use From Scan when repositories are already onboarded to STO and scanned there, all through one SCM connector, and you want to turn the findings of a scan into pull requests. Run it by hand for a chosen scan, or start it automatically after each scan with the On STO Scan Success trigger.
 
 ### How it works
 
@@ -95,6 +96,35 @@ As an alternative to this trigger, the Remediation Agent can be set to [run auto
 2. Cancel queued or running executions.
 3. Close unneeded pull requests and delete their fix branches.
 4. Revoke tokens created for testing.
+
+## Remediate scans across several connectors (Dynamic)
+
+[`pipelines/dynamic.yaml`](../pipelines/dynamic.yaml) · `STO_AI_Remediation_Dynamic`
+
+Use Dynamic instead of From Scan when the repositories scanned in STO are reached through different SCM connectors, for example several GitHub organizations each with its own connector.
+
+From Scan is tied to one connector because the Agent step's `scm_connector_ref` must be a fixed value: Harness expands the Agent step before pipeline expressions are resolved. Dynamic works around this. Its Resolve stage reads the scan, picks the connector for the scanned repository, and writes the whole remediation stage as YAML with that connector as a literal value. A [Dynamic stage](https://developer.harness.io/harness-platform/use-harness-platform/pipelines/dynamic-execution-pipeline) then runs the generated YAML.
+
+1. Enable dynamic execution: the `PIPE_DYNAMIC_PIPELINES_EXECUTION` feature flag and the account setting **Allow Dynamic Execution for Pipelines**. The pipeline-level setting is already in the YAML.
+2. Copy [`pipelines/dynamic.yaml`](../pipelines/dynamic.yaml) and replace `<your_org>`, `<your_project>` and `<your_llm_connector>`.
+3. In the **Resolve Scans** step, edit the `CONNECTORS` map so each repository name points to its GitHub connector identifier:
+
+   ```python
+   CONNECTORS = {
+       "payments-api": "github_payments_org",
+       "web-frontend": "github_web_org",
+   }
+   ```
+
+   Repositories not in the map use the `scm_connector` variable (`<your_github_connector>`). Harness Code repositories need no connector.
+4. Import the pipeline and run it with an explicit `scan_execution_id`. Check that the Resolve step prints the expected repository, branch, connector and scanner job IDs, then review the pull requests as in [step 5 of From Scan](#5-review-the-results).
+5. To start Dynamic after each scan, copy the [On STO Scan Success trigger](../triggers/on-sto-scan-success.yaml) and change `pipelineIdentifier` and the `identifier` in `inputYaml` to `STO_AI_Remediation_Dynamic`.
+
+Notes:
+
+- The Resolve step prints the generated stage definition to the log for traceability. It includes repository and branch names.
+- The agent's `max_fix_attempts` is `3` (From Scan uses `5`).
+- Any provider other than Harness Code or GitHub stops the run with an error.
 
 ## Scan a list of repositories on a schedule (Daily)
 

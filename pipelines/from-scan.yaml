@@ -1,3 +1,14 @@
+# STO AI Remediation From Scan
+#
+# Use when: repositories are already onboarded to STO and scanned there (GitHub or Harness Code),
+# and you want the findings of those scans turned into pull requests, by hand or after every scan.
+# How: Resolve reads the scan execution of HARNESS_RSPM_SCAN_PLACEHOLDER (the pipeline Harness creates
+# for STO repository scans) and outputs its scanner job IDs, repository, branch and connector.
+# Remediate clones that branch and runs the Auto-Remediation agent once per job, 60 seconds apart.
+# Two stages are needed because a looped step group cannot read outputs from its own stage.
+# Uses one SCM connector. For repositories behind different connectors, use dynamic.yaml.
+# Docs: https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent
+#
 pipeline:
   name: STO AI Remediation From Scan
   identifier: STO_AI_Remediation_From_Scan
@@ -183,6 +194,8 @@ pipeline:
                             scan_id: <+repeat.item>
                             target_name: ""
                             target_variant: ""
+                            # must be a literal: Harness expands the Agent step before expressions resolve.
+                            # Keep equal to the scm_connector variable; use "" for Harness Code.
                             scm_connector_ref: <your_github_connector>
                             scan_pipeline: ""
                             build_pipeline: ""

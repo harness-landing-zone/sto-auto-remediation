@@ -1,3 +1,5 @@
+# Starts From Scan after every successful STO repository scan in the project. Ships disabled.
+# Docs: https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent#run-automatically-after-a-scan
 trigger:
   name: On STO Scan Success
   identifier: On_STO_Scan_Success

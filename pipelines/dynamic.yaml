@@ -1,0 +1,190 @@
+# STO AI Remediation Dynamic
+#
+# Use when: repositories scanned in STO are reached through different GitHub connectors
+# (for example several GitHub organizations), so one fixed connector is not enough.
+# How: the Resolve stage picks the connector for the scanned repository from the CONNECTORS map,
+# then writes the whole remediation stage as YAML with that connector as a literal value.
+# A Dynamic stage runs the generated YAML. The Agent step needs a literal scm_connector_ref
+# because Harness expands it before expressions are resolved, which is why a fixed pipeline
+# (From Scan) cannot switch connectors at runtime.
+# Needs: PIPE_DYNAMIC_PIPELINES_EXECUTION and the account setting "Allow Dynamic Execution for Pipelines".
+# Docs: https://developer.harness.io/harness-platform/use-harness-platform/pipelines/dynamic-execution-pipeline
+#
+pipeline:
+  name: STO AI Remediation Dynamic
+  identifier: STO_AI_Remediation_Dynamic
+  projectIdentifier: <your_project>
+  orgIdentifier: <your_org>
+  description: Remediates the findings of an existing STO repository scan. The Resolve stage reads the scan execution (scan_execution_id, or the latest successful STO repository scan when empty) and generates the remediation stage with the repository, branch, connector and scanner job IDs written in as literal values. The connector is chosen per repository from the CONNECTORS map in the Resolve step (default scm_connector) for GitHub, and empty for Harness Code. Use this pipeline when scanned repositories need different SCM connectors. The Remediate stage (type Dynamic) runs the generated stage. Requires dynamic execution to be enabled.
+  tags: {}
+  allowDynamicExecutions: true
+  properties:
+    ci:
+      codebase:
+        connectorRef: <+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.CONNECTOR>
+        repoName: <+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.REPO>
+        build:
+          type: branch
+          spec:
+            branch: <+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.BRANCH>
+  variables:
+    - name: scan_execution_id
+      type: String
+      description: Execution ID of the STO repository scan to remediate. Empty uses the latest successful scan in the project.
+      required: false
+      value: <+input>
+    - name: scm_connector
+      type: String
+      description: Default GitHub connector for repositories not listed in the CONNECTORS map of the Resolve step. Written into the generated stage as a literal value.
+      required: false
+      value: <your_github_connector>
+  stages:
+    - stage:
+        name: Resolve
+        identifier: Resolve
+        description: Reads one STO scan execution and generates the remediation stage.
+        type: CI
+        spec:
+          permissions:
+            pipeline: view
+          cloneCodebase: false
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  type: Run
+                  name: Resolve Scans
+                  identifier: Resolve_Scans
+                  timeout: 5m
+                  spec:
+                    shell: Python
+                    command: |-
+                      import base64, json, os, urllib.request
+
+                      # Harness pipeline API, called with the scoped stage token ($HARNESS_TOKEN) as x-api-key.
+                      # Change app.harness.io if your account is on a different Harness cluster.
+                      BASE = "https://app.harness.io/gateway/pipeline/api/pipelines"
+                      SCOPE = ("routingId=<+account.identifier>&accountIdentifier=<+account.identifier>"
+                               "&orgIdentifier=<+org.identifier>&projectIdentifier=<+project.identifier>")
+                      HEADERS = {"x-api-key": os.environ["HARNESS_TOKEN"], "Content-Type": "application/json"}
+
+                      def api(method, url, body=None):
+                          data = json.dumps(body).encode() if body else None
+                          request = urllib.request.Request(url, data=data, headers=HEADERS, method=method)
+                          with urllib.request.urlopen(request) as response:  # raises on HTTP errors
+                              return json.load(response)["data"]
+
+                      def expr(name):
+                          """A Harness expression for the generated stage, split so Harness does not resolve it in this script."""
+                          return "<" + "+" + name + ">"
+
+                      # 1. which STO scan execution (empty = latest successful one)
+                      exec_id = "<+pipeline.variables.scan_execution_id>"
+                      if not exec_id:
+                          latest = api("POST", f"{BASE}/execution/summary?{SCOPE}&pipelineIdentifier=HARNESS_RSPM_SCAN_PLACEHOLDER&status=Success&page=0&size=1",
+                                       {"filterType": "PipelineExecution"})
+                          exec_id = latest["content"][0]["planExecutionId"]
+                      run = api("GET", f"{BASE}/execution/v2/{exec_id}?{SCOPE}&renderFullBottomGraph=true")
+                      summary = run["pipelineExecutionSummary"]
+                      print(f"STO scan execution {exec_id}: pipeline={summary['pipelineIdentifier']} status={summary['status']}")
+
+                      # 2. repository, branch and SCM provider of the scanned code (Harness Code needs no connector)
+                      info = summary["moduleInfo"].get("ci") or summary["moduleInfo"].get("sto") or {}
+                      repo, branch = info["repoName"], info["branch"]
+                      provider = (info.get("scmDetailsList") or [{}])[0].get("scmProvider", "")
+                      # GitHub repositories reached through different connectors (for example several GitHub
+                      # organizations or controllers): map each repository name to its connector identifier.
+                      # Repositories not listed use the scm_connector variable. Harness Code needs no connector.
+                      CONNECTORS = {
+                          "<repo-name-1>": "<github_connector_for_repo_1>",
+                          "<repo-name-2>": "<github_connector_for_repo_2>",
+                      }
+                      if provider.lower() in ("", "harness"):
+                          connector = ""
+                      else:
+                          connector = CONNECTORS.get(repo, "<+pipeline.variables.scm_connector>")
+                      print(f"repo={repo} branch={branch} scm={provider or 'none'} connector={connector or 'none (Harness Code)'}")
+
+                      # 3. every scanner step with a JOB_ID output is one scanner job (in run order)
+                      scans = sorted((node["startTs"], node["outcomes"]["output"]["outputVariables"]["JOB_ID"], node["identifier"])
+                                     for node in run["executionGraph"]["nodeMap"].values()
+                                     if "JOB_ID" in ((node.get("outcomes") or {}).get("output") or {}).get("outputVariables", {}))
+                      for _, scan_id, step in scans:
+                          print(f"scan {scan_id} from step {step}")
+                      scan_ids = [scan_id for _, scan_id, _ in scans]
+                      if not scan_ids:
+                          raise RuntimeError(f"no scanner jobs found in scan execution {exec_id}")
+
+                      # 4. agent instructions; only Harness Code and GitHub are supported
+                      if provider.lower() not in ("", "harness", "github"):
+                          raise RuntimeError(f"unsupported SCM provider {provider}: only Harness Code and GitHub are supported")
+                      instructions = "Work on a fix branch and open the PR in draft mode against the scanned branch. Never push directly to the scanned branch or merge."
+
+                      # 5. the remediation stage, with everything the Agent step needs written in as literal values
+                      steps = [{"stepGroup": {
+                          "name": "Remediate", "identifier": "Remediate",
+                          "strategy": {"repeat": {"items": scan_ids, "maxConcurrency": 2}},
+                          "steps": [
+                              # agent runs that start at the same moment can conflict on the repository, so start them 60s apart
+                              {"step": {"type": "Run", "name": "Stagger Start", "identifier": "Stagger_Start",
+                                        "spec": {"shell": "Bash", "command": f"sleep $(( {expr('strategy.iteration')} * 60 ))"}}},
+                              {"step": {"type": "Agent", "name": "Remediate Findings", "identifier": "Remediate_Findings", "spec": {
+                                  "agentName": "remediationAgent",
+                                  "agentSettings": {
+                                      "scan_id": expr("repeat.item"), "target_name": "", "target_variant": "",
+                                      "scm_connector_ref": connector, "scan_pipeline": "", "build_pipeline": "",
+                                      "max_fix_attempts": 3, "llm_connector": "<your_llm_connector>",
+                                      "additional_instructions": instructions,
+                                      "scan_types": ["SAST", "SECRET"], "severity_types": ["CRITICAL", "HIGH", "MEDIUM"]}}}}]}}]
+                      codebase = {"repoName": repo, "build": {"type": "branch", "spec": {"branch": branch}}}
+                      if connector:
+                          codebase["connectorRef"] = connector
+                      pipeline = {"pipeline": {
+                          "name": "Generated Remediation", "identifier": "Generated_Remediation",
+                          "orgIdentifier": "<+org.identifier>", "projectIdentifier": "<+project.identifier>",
+                          "properties": {"ci": {"codebase": codebase}},
+                          "stages": [{"stage": {"name": "Fix Findings", "identifier": "Fix_Findings", "type": "CI", "spec": {
+                              "cloneCodebase": True,
+                              "permissions": {"code_repository": "view|push", "pipeline": "view|execute", "inputset": "view",
+                                              "connector": "view|access", "ai_llm_gateway": "access", "sto_scan": "view", "sto_issue": "view"},
+                              "platform": {"os": "Linux", "arch": "Amd64"},
+                              "runtime": {"type": "Cloud", "spec": {}},
+                              "execution": {"steps": steps}}}}]}}
+                      print("--- generated pipeline YAML (JSON is YAML) ---")
+                      print(json.dumps(pipeline, indent=2))
+
+                      # outputs (do not call exit() after this: Harness exports them when the script ends)
+                      os.environ["STAGE_YAML"] = base64.b64encode(json.dumps(pipeline).encode()).decode()
+                      os.environ["SCAN_IDS"] = ",".join(scan_ids)
+                      os.environ["REPO"] = repo
+                      os.environ["BRANCH"] = branch
+                      os.environ["CONNECTOR"] = connector
+                    outputVariables:
+                      - name: STAGE_YAML
+                        type: String
+                        value: STAGE_YAML
+                      - name: SCAN_IDS
+                        type: String
+                        value: SCAN_IDS
+                      - name: REPO
+                        type: String
+                        value: REPO
+                      - name: BRANCH
+                        type: String
+                        value: BRANCH
+                      - name: CONNECTOR
+                        type: String
+                        value: CONNECTOR
+    - stage:
+        name: Remediate
+        identifier: Remediate
+        description: Runs the stage that Resolve generated (base64 pipeline YAML).
+        type: Dynamic
+        spec:
+          source: <+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.STAGE_YAML>
+        tags: {}

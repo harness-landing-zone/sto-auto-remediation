@@ -1,3 +1,12 @@
+# STO AI Remediation (Scan and Remediate)
+#
+# Use when: you want one pipeline that scans a Harness Code repository and fixes what it finds,
+# on demand or from a CI trigger. Simplest option; no SCM connector and no STO onboarding needed.
+# How: Semgrep, Gitleaks and OSV run in parallel. The Remediate step group then runs the
+# Auto-Remediation agent once per remediable scanner job (Semgrep and Gitleaks; OSV is report-only).
+# Agent runs start 60 seconds apart so two agents do not write to the repository at the same moment.
+# Docs: https://developer.harness.io/harness-ai/use-harness-ai/core-capabilities/in-your-pipelines/worker-agent/harness-managed-agents#auto-remediation
+#
 pipeline:
   name: STO AI Remediation
   identifier: STO_AI_Remediation

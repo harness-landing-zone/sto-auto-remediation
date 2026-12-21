@@ -7,6 +7,7 @@ Pipeline templates that turn Harness Security Testing Orchestration (STO) findin
 - [Overview](#overview)
 - [Why this approach](#why-this-approach)
 - [Supported source code providers](#supported-source-code-providers)
+- [When to use which pipeline](#when-to-use-which-pipeline)
 - [Repository layout](#repository-layout)
 - [Prerequisites](#prerequisites)
 - [Required feature flags and settings](#required-feature-flags-and-settings)
@@ -47,6 +48,19 @@ The pipelines never push to the scanned branch and never merge. The pull request
 > [!NOTE]
 > **Bitbucket is not currently supported for agent-generated pull requests.** The Harness [Remediation Agent documentation](https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent) lists GitHub and Harness Code as the supported SCM providers. STO can still [scan Bitbucket repositories](https://developer.harness.io/security-testing-orchestration/new-to-sto/get-started/onboard-code-repositories), and developers can raise a pull request for an individual finding from the STO UI using [Fix security issues using Harness AI](https://developer.harness.io/security-testing-orchestration/use-sto/sto-remediate-issues/ai-based-remediations). Check the [STO release notes](https://developer.harness.io/release-notes/security-testing-agent/security-testing-orchestration) for changes to provider support.
 
+## When to use which pipeline
+
+Start from the situation that matches yours. Each row links to the Harness documentation for the capability it relies on.
+
+| Your situation | Use | Why | Harness docs |
+| --- | --- | --- | --- |
+| Code is in **Harness Code** and you want to scan and fix a repository in one run, on demand or from a CI trigger | **Scan and Remediate** (`scan-and-remediate.yaml`) | Simplest setup. No SCM connector and no STO repository onboarding. Scans and fixes in the same execution. | [Auto-Remediation agent](https://developer.harness.io/harness-ai/use-harness-ai/core-capabilities/in-your-pipelines/worker-agent/harness-managed-agents#auto-remediation) |
+| Several **Harness Code** repositories should be scanned and fixed on a schedule | **Daily** (`daily.yaml`) with the Daily 0900 trigger | Runs Scan and Remediate for each repository in a list, two at a time, as separate executions. | [Cron triggers](https://developer.harness.io/harness-platform/use-harness-platform/triggers/schedule-pipelines-using-cron-triggers) |
+| Repositories (**GitHub** or Harness Code) are already onboarded to STO and scanned there, all through **one** SCM connector | **From Scan** (`from-scan.yaml`), optionally with the On STO Scan Success trigger | Reuses the scans STO already runs. Can start automatically after every scan. | [Remediation Agent](https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent), [Onboard Code Repositories](https://developer.harness.io/security-testing-orchestration/new-to-sto/get-started/onboard-code-repositories) |
+| Scanned repositories are reached through **different SCM connectors**, for example several GitHub organizations | **Dynamic** (`dynamic.yaml`) | The Agent step needs its connector as a fixed value, so a normal pipeline is tied to one connector. Dynamic picks the connector for each scanned repository and generates the remediation stage at runtime with a Dynamic stage. | [Dynamic execution pipelines](https://developer.harness.io/harness-platform/use-harness-platform/pipelines/dynamic-execution-pipeline) |
+| You want remediation after every scan with **no custom pipeline** | The Remediation Agent's built-in **Run automatically after the scan completes** setting | Configured on the STO **Agents** page. Supports GitHub and Harness Code. | [Run automatically after a scan](https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent#run-automatically-after-a-scan) |
+| Code is in **Bitbucket** | None of these pipelines. Use STO's **Create pull request** on individual findings. | Agent-generated pull requests do not support Bitbucket yet. STO can still scan Bitbucket repositories, and a developer can raise an AI-generated fix as a pull request from the finding. | [Fix security issues using Harness AI](https://developer.harness.io/security-testing-orchestration/use-sto/sto-remediate-issues/ai-based-remediations) |
+
 ## Repository layout
 
 | Path | Identifier | Purpose |
@@ -54,13 +68,14 @@ The pipelines never push to the scanned branch and never merge. The pull request
 | [`pipelines/scan-and-remediate.yaml`](pipelines/scan-and-remediate.yaml) | `STO_AI_Remediation` | Scans one Harness Code repository and remediates its Semgrep and Gitleaks findings. **Recommended starting point.** |
 | [`pipelines/daily.yaml`](pipelines/daily.yaml) | `STO_AI_Remediation_Daily` | Runs `STO_AI_Remediation` for a list of Harness Code repositories, two at a time. |
 | [`pipelines/from-scan.yaml`](pipelines/from-scan.yaml) | `STO_AI_Remediation_From_Scan` | Remediates the findings of an existing STO repository scan. |
+| [`pipelines/dynamic.yaml`](pipelines/dynamic.yaml) | `STO_AI_Remediation_Dynamic` | Same as From Scan, but chooses the SCM connector per repository and generates the remediation stage at runtime. |
 | [`triggers/daily-0900.yaml`](triggers/daily-0900.yaml) | `Daily_0900` | Cron trigger for the Daily pipeline. |
 | [`triggers/on-sto-scan-success.yaml`](triggers/on-sto-scan-success.yaml) | `On_STO_Scan_Success` | Starts From Scan when an STO repository scan succeeds. |
-| [`docs/guide.md`](docs/guide.md) | | Step-by-step guide for the From Scan and Daily pipelines and their triggers. |
+| [`docs/guide.md`](docs/guide.md) | | Step-by-step guide for the From Scan, Dynamic and Daily pipelines and their triggers. |
 
 All templates use placeholders such as `<your_org>`, `<your_project>`, `<your_repo>`, `<your_github_connector>`, `<your_llm_connector>` and `<run_as_user_id>`. Replace every placeholder before importing, and keep Harness expressions (anything starting with `<+`) unchanged.
 
-`HARNESS_RSPM_SCAN_PLACEHOLDER` is not a placeholder to replace. It is the identifier of the pipeline that Harness creates automatically in each project to run STO repository scans. From Scan and the On STO Scan Success trigger use it to find scan executions, so leave it unchanged.
+`HARNESS_RSPM_SCAN_PLACEHOLDER` is not a placeholder to replace. It is the identifier of the pipeline that Harness creates automatically in each project to run STO repository scans. From Scan, Dynamic and the On STO Scan Success trigger use it to find scan executions, so leave it unchanged.
 
 Every pipeline runs the Auto-Remediation agent on each run. Both triggers ship disabled, so nothing runs automatically until you enable them.
 
@@ -88,7 +103,8 @@ Some capabilities used by these templates are behind feature flags. Feature flag
 | `HARNESS_TOKEN_INJECT` | Stage-level `permissions:` blocks and the scoped stage token (`HARNESS_TOKEN`) used by the Resolve step | All | [Agent permissions](https://developer.harness.io/harness-platform/use-harness-ai/core-capabilities/in-your-pipelines/worker-agent/permissions) |
 | `PIPE_ENFORCE_TRIGGER_EXECUTOR_IDENTITY` | Worker agent runs started by a trigger, executed as the trigger's **Run pipeline as** identity | Daily (scheduled), From Scan (event trigger) | [Agent permissions](https://developer.harness.io/harness-platform/use-harness-ai/core-capabilities/in-your-pipelines/worker-agent/permissions) |
 | `AST_AI_AGENTS`, `AST_REMEDIATION_AGENT` | STO agents and the Remediation Agent | All | [Remediation Agent](https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent) |
-| `AST_REPOSITORIES`, `AST_ONBOARDING`, `AST_HARNESS_SCANNER_SETTINGS` | STO repository onboarding and repository scans | From Scan | [Onboard Code Repositories](https://developer.harness.io/security-testing-orchestration/new-to-sto/get-started/onboard-code-repositories) |
+| `AST_REPOSITORIES`, `AST_ONBOARDING`, `AST_HARNESS_SCANNER_SETTINGS` | STO repository onboarding and repository scans | From Scan, Dynamic | [Onboard Code Repositories](https://developer.harness.io/security-testing-orchestration/new-to-sto/get-started/onboard-code-repositories) |
+| `PIPE_DYNAMIC_PIPELINES_EXECUTION` | The `Dynamic` stage type | Dynamic | [Dynamic execution pipelines](https://developer.harness.io/harness-platform/use-harness-platform/pipelines/dynamic-execution-pipeline) |
 | `SYSTEM_EVENTS_TRIGGERS` | Triggering a pipeline when another pipeline succeeds | From Scan (event trigger) | |
 | `PIPE_ENABLE_STRATEGY_FOR_CHAINED_PIPELINES`, `PIPE_POPULATE_STEP_DETAILS_IN_RUNTIME_ID_FOR_STRATEGY_CHILD_NODES` | Looping over a chained pipeline stage | Daily | |
 
@@ -99,6 +115,8 @@ Flags without a public reference are not described in the Harness documentation.
 | Setting | Location | Needed for |
 | --- | --- | --- |
 | Harness AI | Account Settings → Default Settings → Harness AI | All |
+| Allow Dynamic Execution for Pipelines | Account Settings → Default Settings → Pipeline | Dynamic |
+| Allow Dynamic Execution for Pipeline | Pipeline → Advanced Options → Dynamic Execution Settings | Dynamic (already set in the YAML) |
 
 ### Check your account
 
@@ -107,6 +125,7 @@ Account settings are visible to account administrators under **Account Settings 
 | What to check | How |
 | --- | --- |
 | Harness AI | **Account Settings → Default Settings → Harness AI** is enabled. |
+| Dynamic execution | **Account Settings → Default Settings → Pipeline → Allow Dynamic Execution for Pipelines** is enabled, and **Dynamic** is offered as a stage type when you add a stage (`PIPE_DYNAMIC_PIPELINES_EXECUTION`). |
 | STO agents (`AST_AI_AGENTS`, `AST_REMEDIATION_AGENT`) | **Security Testing Orchestration → Agents** is available and lists the Remediation Agent. |
 | Repository onboarding (`AST_REPOSITORIES`, `AST_ONBOARDING`) | You can onboard a repository from **Security Testing Orchestration** as described in [Onboard Code Repositories](https://developer.harness.io/security-testing-orchestration/new-to-sto/get-started/onboard-code-repositories). |
 | Stage token (`HARNESS_TOKEN_INJECT`) | Saving a pipeline with a stage `permissions:` block succeeds, and a Run step in that stage sees a non-empty `HARNESS_TOKEN` environment variable. |
@@ -170,18 +189,19 @@ This walkthrough uses **Scan and Remediate** (`STO_AI_Remediation`) on a Harness
 | Input | Pipelines | Description |
 | --- | --- | --- |
 | `branch` | Scan and Remediate, Daily | Branch to scan and fix. Defaults to `main`. |
-| `scan_execution_id` | From Scan | Execution ID of an STO repository scan. If empty, the latest successful scan in the project is used. Always set it for manual runs. |
-| `scm_connector` | From Scan | GitHub connector for repositories that are not in Harness Code. |
+| `scan_execution_id` | From Scan, Dynamic | Execution ID of an STO repository scan. If empty, the latest successful scan in the project is used. Always set it for manual runs. |
+| `scm_connector` | From Scan, Dynamic | GitHub connector for repositories that are not in Harness Code. In Dynamic, the default for repositories not listed in the `CONNECTORS` map. |
 
-### Choose a pipeline
+### Guides
 
-| Goal | Pipeline | Guide |
-| --- | --- | --- |
-| Scan and fix one Harness Code repository on demand | Scan and Remediate | [Setup walkthrough](#setup-walkthrough) |
-| Fix the findings of repositories already scanned in STO, by hand or after every scan | From Scan | [Remediate an existing STO scan](docs/guide.md#remediate-an-existing-sto-scan-from-scan) |
-| Scan and fix a list of Harness Code repositories on a schedule | Daily | [Scan a list of repositories on a schedule](docs/guide.md#scan-a-list-of-repositories-on-a-schedule-daily) |
+| Pipeline | Guide |
+| --- | --- |
+| Scan and Remediate | [Setup walkthrough](#setup-walkthrough) |
+| From Scan | [Remediate an existing STO scan](docs/guide.md#remediate-an-existing-sto-scan-from-scan) |
+| Dynamic | [Remediate scans across several connectors](docs/guide.md#remediate-scans-across-several-connectors-dynamic) |
+| Daily | [Scan a list of repositories on a schedule](docs/guide.md#scan-a-list-of-repositories-on-a-schedule-daily) |
 
-Alternatively, the Remediation Agent can be configured to [run automatically after a scan](https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent#run-automatically-after-a-scan) from the STO **Agents** page, without a custom pipeline.
+See [When to use which pipeline](#when-to-use-which-pipeline) to choose.
 
 ### Stop and clean up
 
@@ -218,4 +238,5 @@ Alternatively, the Remediation Agent can be configured to [run automatically aft
 - [STO Remediation Agent](https://developer.harness.io/security-testing-orchestration/use-sto/agents/remediation-agent)
 - [Agent permissions for Harness Worker Agents](https://developer.harness.io/harness-platform/use-harness-ai/core-capabilities/in-your-pipelines/worker-agent/permissions)
 - [Onboard Code Repositories](https://developer.harness.io/security-testing-orchestration/new-to-sto/get-started/onboard-code-repositories)
+- [Dynamic execution pipelines](https://developer.harness.io/harness-platform/use-harness-platform/pipelines/dynamic-execution-pipeline)
 - [Fix security issues using Harness AI](https://developer.harness.io/security-testing-orchestration/use-sto/sto-remediate-issues/ai-based-remediations)

@@ -1,3 +1,5 @@
+# Runs the Daily pipeline on a cron schedule. Ships disabled.
+# Docs: https://developer.harness.io/harness-platform/use-harness-platform/triggers/schedule-pipelines-using-cron-triggers
 trigger:
   name: Daily 0900
   identifier: Daily_0900
