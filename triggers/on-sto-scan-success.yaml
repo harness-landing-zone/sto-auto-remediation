@@ -1,0 +1,29 @@
+trigger:
+  name: On STO Scan Success
+  identifier: On_STO_Scan_Success
+  enabled: false
+  description: Starts STO_AI_Remediation_From_Scan after each successful STO repository scan in the project. Ships disabled. Enable it once the pipeline has been tested.
+  orgIdentifier: <your_org>
+  projectIdentifier: <your_project>
+  pipelineIdentifier: STO_AI_Remediation_From_Scan
+  executorInfo:
+    type: USER
+    uuid: <run_as_user_id>
+  source:
+    type: SystemEvent
+    spec:
+      type: Pipeline
+      spec:
+        eventType: PipelineSuccess
+        payloadConditions:
+          # HARNESS_RSPM_SCAN_PLACEHOLDER is the pipeline Harness creates automatically for STO repository scans. Keep it unchanged.
+          - key: sourcePipeline
+            operator: Equals
+            value: HARNESS_RSPM_SCAN_PLACEHOLDER
+  inputYaml: |
+    pipeline:
+      identifier: STO_AI_Remediation_From_Scan
+      variables:
+        - name: scan_execution_id
+          type: String
+          value: <+trigger.payload.planExecutionId>

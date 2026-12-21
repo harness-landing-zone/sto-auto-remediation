@@ -1,0 +1,28 @@
+trigger:
+  name: Daily 0900
+  identifier: Daily_0900
+  enabled: false
+  description: Runs STO_AI_Remediation_Daily every day at 09:00 (Europe/London). Ships disabled. Adjust the schedule and time zone, then enable it.
+  tags: {}
+  orgIdentifier: <your_org>
+  projectIdentifier: <your_project>
+  pipelineIdentifier: STO_AI_Remediation_Daily
+  stagesToExecute: []
+  source:
+    type: Scheduled
+    spec:
+      type: Cron
+      spec:
+        expression: 0 9 * * *
+        type: UNIX
+        timezone: Europe/London
+  executorInfo:
+    type: USER
+    uuid: <run_as_user_id>
+  inputYaml: |
+    pipeline:
+      identifier: STO_AI_Remediation_Daily
+      variables:
+        - name: branch
+          type: String
+          value: main

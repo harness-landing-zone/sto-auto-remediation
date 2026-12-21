@@ -1,0 +1,129 @@
+pipeline:
+  name: STO AI Remediation
+  identifier: STO_AI_Remediation
+  projectIdentifier: <your_project>
+  orgIdentifier: <your_org>
+  description: Scans one Harness Code repository with Semgrep, Gitleaks and OSV in parallel, then runs the Auto-Remediation agent once for the Semgrep job and once for the Gitleaks job. Each agent run opens a draft pull request against the scanned branch. Agent runs start 60 seconds apart so they do not conflict on the repository. Set scan_pipeline to a validation pipeline to rescan each fix before the pull request opens.
+  tags: {}
+  properties:
+    ci:
+      codebase:
+        repoName: <+input>.default(<your_repo>)
+        build:
+          type: branch
+          spec:
+            branch: <+input>.default(main)
+  stages:
+    - stage:
+        name: Repository Security
+        identifier: Repository_Security
+        type: CI
+        spec:
+          permissions:
+            code_repository: view|push
+            pipeline: view|execute
+            inputset: view
+            connector: view|access
+            ai_llm_gateway: access
+            sto_scan: view
+            sto_issue: view
+          cloneCodebase: true
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          execution:
+            steps:
+              - parallel:
+                  - step:
+                      type: OsvScanner
+                      name: OSV Dependencies
+                      identifier: OSV_Dependencies
+                      spec:
+                        mode: orchestration
+                        config: default
+                        target:
+                          type: repository
+                          detection: auto
+                        advanced:
+                          log:
+                            level: info
+                          fail_on_severity: none
+                      timeout: 10m
+                  - step:
+                      type: Gitleaks
+                      name: Gitleaks Secrets
+                      identifier: Gitleaks_Secrets
+                      spec:
+                        mode: orchestration
+                        config: default
+                        target:
+                          type: repository
+                          detection: auto
+                        advanced:
+                          log:
+                            level: info
+                          fail_on_severity: none
+                      timeout: 10m
+                  - step:
+                      type: Semgrep
+                      name: Semgrep Code
+                      identifier: Semgrep_Code
+                      spec:
+                        mode: orchestration
+                        config: default
+                        target:
+                          type: repository
+                          detection: auto
+                        advanced:
+                          log:
+                            level: info
+                          fail_on_severity: none
+                      timeout: 10m
+              - stepGroup:
+                  name: Remediate
+                  identifier: Remediate
+                  when:
+                    stageStatus: Success
+                  strategy:
+                    repeat:
+                      items:
+                        - <+execution.steps.Semgrep_Code.output.outputVariables.JOB_ID>
+                        - <+execution.steps.Gitleaks_Secrets.output.outputVariables.JOB_ID>
+                      maxConcurrency: 2
+                  steps:
+                    - step:
+                        type: Run
+                        name: Stagger Start
+                        identifier: Stagger_Start
+                        spec:
+                          shell: Bash
+                          command: |-
+                            # agent runs that start at the same moment can conflict on the repository, so start them 60s apart
+                            WAIT=$(( <+strategy.iteration> * 60 ))
+                            echo "iteration <+strategy.iteration>: waiting ${WAIT}s"
+                            sleep "$WAIT"
+                    - step:
+                        type: Agent
+                        name: Remediate Findings
+                        identifier: Remediate_Findings
+                        spec:
+                          agentName: remediationAgent
+                          agentSettings:
+                            scan_id: <+repeat.item>
+                            target_name: ""
+                            target_variant: ""
+                            scan_pipeline: ""
+                            build_pipeline: ""
+                            max_fix_attempts: 5
+                            additional_instructions: Work on a fix branch and open the PR in draft mode against the scanned branch. Never push directly to the scanned branch or merge.
+                            llm_connector: <your_llm_connector>
+                            scan_types:
+                              - SAST
+                              - SECRET
+                            severity_types:
+                              - CRITICAL
+                              - HIGH
+                              - MEDIUM

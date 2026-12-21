@@ -1,0 +1,82 @@
+pipeline:
+  name: STO AI Remediation Daily
+  identifier: STO_AI_Remediation_Daily
+  projectIdentifier: <your_project>
+  orgIdentifier: <your_org>
+  description: Runs the STO_AI_Remediation pipeline once for each repository in the Repo List stage, two repositories at a time. Each repository runs as its own child execution with its own codebase. Edit the REPOS list in the List Repos step. Started by the Daily_0900 trigger or manually.
+  tags: {}
+  variables:
+    - name: branch
+      type: String
+      description: Branch to scan and fix in every listed repo.
+      required: false
+      value: <+input>.default(main)
+  stages:
+    - stage:
+        name: Repo List
+        identifier: Repo_List
+        description: The repos to scan and fix. Edit the list in the Python step.
+        type: CI
+        spec:
+          cloneCodebase: false
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  type: Run
+                  name: List Repos
+                  identifier: List_Repos
+                  timeout: 2m
+                  spec:
+                    shell: Python
+                    command: |-
+                      import os
+
+                      # Harness Code repositories in this project. Every repository must have the selected branch.
+                      REPOS = [
+                          "<repo-1>",
+                          "<repo-2>",
+                          "<repo-3>",
+                      ]
+
+                      print("repos:     ", ", ".join(REPOS))
+                      print("branch:    ", "<+pipeline.variables.branch>")
+
+                      # outputs for the Scan and Fix stage (do not call exit() after this: Harness exports them when the script ends)
+                      os.environ["REPOS"] = ",".join(REPOS)
+                      os.environ["BRANCH"] = "<+pipeline.variables.branch>"
+                    outputVariables:
+                      - name: REPOS
+                        type: String
+                        value: REPOS
+                      - name: BRANCH
+                        type: String
+                        value: BRANCH
+    - stage:
+        name: Scan and Fix
+        identifier: Scan_and_Fix
+        description: Runs STO_AI_Remediation once per repo from Repo List, 2 at once.
+        type: Pipeline
+        strategy:
+          repeat:
+            items: <+<+pipeline.stages.Repo_List.spec.execution.steps.List_Repos.output.outputVariables.REPOS>.split(",")>
+            maxConcurrency: 2
+        spec:
+          org: <your_org>
+          pipeline: STO_AI_Remediation
+          project: <your_project>
+          inputs:
+            identifier: STO_AI_Remediation
+            properties:
+              ci:
+                codebase:
+                  repoName: <+repeat.item>
+                  build:
+                    type: branch
+                    spec:
+                      branch: <+pipeline.stages.Repo_List.spec.execution.steps.List_Repos.output.outputVariables.BRANCH>

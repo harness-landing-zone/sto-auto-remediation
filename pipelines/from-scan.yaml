@@ -1,0 +1,199 @@
+pipeline:
+  name: STO AI Remediation From Scan
+  identifier: STO_AI_Remediation_From_Scan
+  projectIdentifier: <your_project>
+  orgIdentifier: <your_org>
+  description: Remediates the findings of an existing STO repository scan. The Resolve stage reads the scan execution (scan_execution_id, or the latest successful STO repository scan when empty) and outputs its scanner job IDs, repository, branch and connector. The Remediate stage clones that repository and runs the Auto-Remediation agent once per scanner job, two at a time, 60 seconds apart. The Agent step's scm_connector_ref must be a literal connector identifier because Harness expands the Agent step before expressions are resolved; set it to your GitHub connector, or to an empty string for Harness Code. Can be started by the On_STO_Scan_Success trigger.
+  tags: {}
+  properties:
+    ci:
+      codebase:
+        connectorRef: <+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.CONNECTOR>
+        repoName: <+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.REPO>
+        build:
+          type: branch
+          spec:
+            branch: <+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.BRANCH>
+  variables:
+    - name: scan_execution_id
+      type: String
+      description: Execution ID of the STO repository scan to remediate. Empty uses the latest successful scan in the project. The On_STO_Scan_Success trigger passes <+trigger.payload.planExecutionId>.
+      required: false
+      value: <+input>
+    - name: scm_connector
+      type: String
+      description: GitHub connector used to clone repositories that are not in Harness Code. Keep it equal to the Agent step's scm_connector_ref.
+      required: false
+      value: <your_github_connector>
+  stages:
+    - stage:
+        name: Resolve
+        identifier: Resolve
+        description: Prints how the run was started, then reads one STO scan execution. This is a separate stage because a looped step group cannot read outputs from a step in its own stage.
+        type: CI
+        spec:
+          permissions:
+            pipeline: view
+          cloneCodebase: false
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  type: Run
+                  name: Resolve Scans
+                  identifier: Resolve_Scans
+                  timeout: 5m
+                  spec:
+                    shell: Python
+                    command: |-
+                      import json, os, urllib.request
+
+                      print("--- run context ---")
+                      print("this run:     <+pipeline.executionId>")
+                      print("trigger type: <+pipeline.triggerType>")
+                      print("triggered by: <+pipeline.triggeredBy.name>")
+                      print("payload:      " + r'''<+trigger.payload>''')
+                      print("------------------------")
+
+                      # Harness pipeline API, called with the scoped stage token ($HARNESS_TOKEN) as x-api-key.
+                      # The scanner job IDs are read from the scan execution's step outputs.
+                      # Change app.harness.io if your account is on a different Harness cluster.
+                      BASE = "https://app.harness.io/gateway/pipeline/api/pipelines"
+                      SCOPE = ("routingId=<+account.identifier>&accountIdentifier=<+account.identifier>"
+                               "&orgIdentifier=<+org.identifier>&projectIdentifier=<+project.identifier>")
+                      HEADERS = {"x-api-key": os.environ["HARNESS_TOKEN"], "Content-Type": "application/json"}
+
+                      def api(method, url, body=None):
+                          data = json.dumps(body).encode() if body else None
+                          request = urllib.request.Request(url, data=data, headers=HEADERS, method=method)
+                          with urllib.request.urlopen(request) as response:  # raises on HTTP errors
+                              return json.load(response)["data"]
+
+                      # 1. which STO scan execution (the trigger passes it; empty = latest successful one)
+                      exec_id = "<+pipeline.variables.scan_execution_id>"
+                      if not exec_id:
+                          print("scan_execution_id is empty: using the latest successful STO repository scan")
+                          latest = api("POST", f"{BASE}/execution/summary?{SCOPE}&pipelineIdentifier=HARNESS_RSPM_SCAN_PLACEHOLDER&status=Success&page=0&size=1",
+                                       {"filterType": "PipelineExecution"})
+                          exec_id = latest["content"][0]["planExecutionId"]
+                      print("STO scan execution:", exec_id)
+
+                      run = api("GET", f"{BASE}/execution/v2/{exec_id}?{SCOPE}&renderFullBottomGraph=true")
+                      summary = run["pipelineExecutionSummary"]
+                      print(f"pipeline={summary['pipelineIdentifier']} status={summary['status']}")
+
+                      # 2. repository, branch and SCM provider of the scanned code (Harness Code needs no connector)
+                      info = summary["moduleInfo"].get("ci") or summary["moduleInfo"].get("sto") or {}
+                      repo, branch = info["repoName"], info["branch"]
+                      provider = (info.get("scmDetailsList") or [{}])[0].get("scmProvider", "")
+                      if provider.lower() not in ("", "harness", "github"):
+                          raise SystemExit(f"ERROR: unsupported SCM provider {provider}: only Harness Code and GitHub are supported")
+                      connector = "" if provider.lower() in ("", "harness") else "<+pipeline.variables.scm_connector>"
+                      print(f"repo={repo} branch={branch} scm={provider or 'none'} connector={connector or 'none (Harness Code)'}")
+
+                      # 3. every scanner step with a JOB_ID output is one scanner job; the agent runs once per job
+                      scans = []
+                      for node in run["executionGraph"]["nodeMap"].values():
+                          try:
+                              scan_id = node["outcomes"]["output"]["outputVariables"]["JOB_ID"]
+                          except (KeyError, TypeError):
+                              continue  # not a scanner step
+                          scans.append((node["startTs"], scan_id, node["identifier"], node.get("stepType", "")))
+                      scans.sort()
+                      print("--- scan steps found (id | step | type) ---")
+                      for _, scan_id, step, step_type in scans:
+                          print(f"{scan_id} | {step} | {step_type}")
+                      if not scans:
+                          raise SystemExit(f"ERROR: no scanner jobs found in scan execution {exec_id}")
+
+                      # outputs for the Remediate stage (do not call exit() after this: Harness exports them when the script ends)
+                      os.environ["SCAN_IDS"] = ",".join(scan_id for _, scan_id, _, _ in scans)
+                      os.environ["REPO"] = repo
+                      os.environ["BRANCH"] = branch
+                      os.environ["CONNECTOR"] = connector
+                      print("SCAN_IDS=" + os.environ["SCAN_IDS"])
+                    outputVariables:
+                      - name: SCAN_IDS
+                        type: String
+                        value: SCAN_IDS
+                      - name: REPO
+                        type: String
+                        value: REPO
+                      - name: BRANCH
+                        type: String
+                        value: BRANCH
+                      - name: CONNECTOR
+                        type: String
+                        value: CONNECTOR
+    - stage:
+        name: Remediate
+        identifier: Remediate_Stage
+        type: CI
+        spec:
+          permissions:
+            code_repository: view|push
+            pipeline: view|execute
+            inputset: view
+            connector: view|access
+            ai_llm_gateway: access
+            sto_scan: view
+            sto_issue: view
+          cloneCodebase: true
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          execution:
+            steps:
+              - stepGroup:
+                  name: Remediate
+                  identifier: Remediate
+                  when:
+                    stageStatus: Success
+                  strategy:
+                    repeat:
+                      items: <+<+pipeline.stages.Resolve.spec.execution.steps.Resolve_Scans.output.outputVariables.SCAN_IDS>.split(",")>
+                      maxConcurrency: 2
+                  steps:
+                    - step:
+                        type: Run
+                        name: Stagger Start
+                        identifier: Stagger_Start
+                        spec:
+                          shell: Bash
+                          command: |-
+                            # agent runs that start at the same moment can conflict on the repository, so start them 60s apart
+                            WAIT=$(( <+strategy.iteration> * 60 ))
+                            echo "iteration <+strategy.iteration>: waiting ${WAIT}s"
+                            sleep "$WAIT"
+                    - step:
+                        type: Agent
+                        name: Remediate Findings
+                        identifier: Remediate_Findings
+                        spec:
+                          agentName: remediationAgent
+                          agentSettings:
+                            scan_id: <+repeat.item>
+                            target_name: ""
+                            target_variant: ""
+                            scm_connector_ref: <your_github_connector>
+                            scan_pipeline: ""
+                            build_pipeline: ""
+                            max_fix_attempts: 5
+                            additional_instructions: Work on a fix branch and open the PR in draft mode against the scanned branch. Never push directly to the scanned branch or merge.
+                            llm_connector: <your_llm_connector>
+                            scan_types:
+                              - SAST
+                              - SECRET
+                            severity_types:
+                              - CRITICAL
+                              - HIGH
+                              - MEDIUM
+        description: ""
